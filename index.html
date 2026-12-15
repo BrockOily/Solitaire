@@ -28,7 +28,10 @@ button:hover,button.on{background:var(--gold);color:#111}
 #board{position:absolute;inset:0;touch-action:none;overflow:hidden;transition:filter .25s}
 #board.blur{filter:blur(16px) brightness(.45)}
 #pause{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
-#pause[hidden]{display:none}#pause h2{font-size:44px;margin:0}#pause button{padding:11px 34px;font-size:16px}
+#pause[hidden]{display:none}
+#solve{position:absolute;left:50%;bottom:7%;transform:translateX(-50%);z-index:6;padding:14px 44px;font:700 20px var(--serif);letter-spacing:.06em;border-radius:12px;background:var(--gold);color:#111;box-shadow:0 0 0 3px #0b0b0d,0 0 0 4px var(--g2),0 12px 40px #000c,0 0 36px #c9a24a66;animation:pop .5s cubic-bezier(.2,1.5,.35,1)}
+#solve[hidden]{display:none}@keyframes pop{from{transform:translateX(-50%) scale(.3);opacity:0}}
+.fx{pointer-events:none}#pause h2{font-size:44px;margin:0}#pause button{padding:11px 34px;font-size:16px}
 .slot{position:absolute;box-sizing:border-box;border:1px solid #c9a24a66;border-radius:calc(var(--w)*.08);background:#ffffff06;display:flex;align-items:center;justify-content:center;color:#c9a24a99;font:calc(var(--w)*.4) var(--serif)}
 .card{position:absolute;left:0;top:0;width:var(--w);height:var(--h);font-size:calc(var(--w)*.26);transition:transform .32s cubic-bezier(.2,.8,.2,1);will-change:transform;perspective:700px}
 .in{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .36s}
@@ -75,8 +78,9 @@ small,.warn{color:#a99f86}#toast{position:fixed;left:50%;bottom:calc(20px + env(
 <canvas id="bg" aria-hidden="true"></canvas>
 <header><h1>Patience</h1>
 <div id="hud"><span>Score<b id="sc">0</b></span><span>Time<b id="tm">0:00</b></span><span>Moves<b id="mv">0</b></span></div>
-<nav><button data-do="undo" data-tip="Take back your last move. Unlimited. Shortcut: U">Undo</button><button data-do="hint" data-tip="Highlights one useful move. Shortcut: H">Hint</button><button data-do="pause" data-tip="Pause the timer and hide the board. Shortcut: P">Pause</button><button id="auto" data-do="auto" data-tip="Automatically send all remaining cards to the foundations" hidden>Finish</button><button data-do="menu" data-tip="New deals, settings, records and statistics">Menu</button></nav></header>
+<nav><button data-do="undo" data-tip="Take back your last move. Unlimited. Shortcut: U">Undo</button><button data-do="hint" data-tip="Highlights one useful move. Shortcut: H">Hint</button><button data-do="pause" data-tip="Pause the timer and hide the board. Shortcut: P">Pause</button><button data-do="menu" data-tip="New deals, settings, records and statistics">Menu</button></nav></header>
 <div id="stage"><main id="board"></main>
+<button id="solve" data-do="solve" hidden>Solve</button>
 <div id="pause" hidden><h2>Paused</h2><button id="resumeBtn" data-do="unpause">Resume</button><small>The timer is stopped. Press P to resume.</small></div></div>
 <div id="home" hidden><div class="suits">♠♥♦♣</div><h1>Patience</h1><div class="rule"></div><p>Classic Klondike solitaire</p>
 <div class="menu"><button id="homeCont" data-do="resume" data-tip="Return to your unfinished game" hidden>Continue</button><button data-do="new" data-tip="Start a fresh, randomly shuffled deal">New game</button><button data-do="daily" data-tip="Today’s shared deal. The card order is the same all day, so you can retry it or compare with friends">Daily deal</button><button data-do="leaders" data-tip="Your personal top 10 wins for each mode">Records</button><button data-do="stats" data-tip="Games played, win rate and streaks">Statistics</button><button data-do="menu" data-tip="Draw mode, scoring, your name and animations">Settings</button></div></div>
@@ -119,7 +123,7 @@ const fmtScore=(m,v)=>m.endsWith("vegas")?"$"+v:m.endsWith("none")?"—":v;
 const Store=(()=>{const mem={};return{warn:false,
  get(k,d){try{const v=localStorage.getItem(CFG.key+k);return v?JSON.parse(v):(k in mem?mem[k]:d)}catch(e){return k in mem?mem[k]:d}},
  set(k,v){mem[k]=v;try{localStorage.setItem(CFG.key+k,JSON.stringify(v))}catch(e){this.warn=true}}}})();
-const settings=Object.assign({draw:3,scoring:"std",name:"Player",anim:true},Store.get("settings",{}));
+const settings=Object.assign({draw:3,scoring:"std",name:"Player",anim:true,solvable:false},Store.get("settings",{}));
 const stats=()=>Object.assign({played:0,wins:0,streak:0,maxStreak:0,bestT:0},Store.get("stats",{}));
 const noAnim=()=>!settings.anim||matchMedia("(prefers-reduced-motion:reduce)").matches;
 
@@ -151,19 +155,43 @@ const R={
   const m=R.moves(S).filter(([k,i,to])=>k[0]!="f"&&!(k[0]=="t"&&to[0]=="t"&&(S.p[to].length?i>0&&S.up[S.p[k][i-1]]:i==0)));
   if(m.length)return m.sort((a,b)=>sc(b)-sc(a))[0];return R.drawHelps(S)?{draw:1}:null}};
 
+/* ===== SOLVER: depth-first search (node-capped) that proves a deal is winnable under the current draw and scoring rules. Used by the solvable-deals option ===== */
+function solvable(S0,cap=15000){const vegas=S0.scoring=='vegas',D=S0.draw,rcMax=vegas?(D==1?0:2):1e9;let nodes=0;const seen=new Set();
+ const cp=x=>({t:x.t.map(a=>a.slice()),dn:x.dn.slice(),f:x.f.slice(),s:x.s.slice(),w:x.w.slice(),rc:x.rc});
+ const key=x=>x.t.map((a,i)=>x.dn[i]+':'+a.join('.')).join('|')+'/'+x.f.join('')+'/'+x.s.join('.')+'/'+x.w.join('.')+(vegas?'/'+x.rc:'');
+ const rk=id=>id%13,su=id=>id/13|0,rd=id=>su(id)==1||su(id)==2;
+ const flip=(x,c)=>{const n=x.t[c].length;x.dn[c]=n?Math.min(x.dn[c],n-1):0},topUp=(x,c)=>x.t[c].length>x.dn[c];
+ const tab=(x,id,d)=>{const a=x.t[d];if(!a.length)return rk(id)==12;if(!topUp(x,d))return false;const o=a[a.length-1];return rk(o)==rk(id)+1&&rd(o)!=rd(id)};
+ const safe=(x,id)=>{const r=rk(id);if(r<2)return true;const o=rd(id)?[0,3]:[1,2];return Math.min(x.f[o[0]],x.f[o[1]])>=r};
+ const auto=x=>{let go=true;while(go){go=false;
+  for(let c=0;c<7;c++)if(topUp(x,c)){const id=x.t[c][x.t[c].length-1];if(x.f[su(id)]==rk(id)&&safe(x,id)){x.t[c].pop();x.f[su(id)]++;flip(x,c);go=true}}
+  const id=x.w[x.w.length-1];if(id!=null&&x.f[su(id)]==rk(id)&&safe(x,id)){x.w.pop();x.f[su(id)]++;go=true}}};
+ const dfs=x=>{if(++nodes>cap)return false;auto(x);if(x.f.every(n=>n==13))return true;
+  const k=key(x);if(seen.has(k))return false;seen.add(k);
+  const A=[],B=[],W=[],C=[],Dr=[],fe=x.t.findIndex(a=>!a.length),wid=x.w[x.w.length-1];
+  for(let c=0;c<7;c++){if(!topUp(x,c))continue;const a=x.t[c],top=a[a.length-1];
+   if(x.f[su(top)]==rk(top))A.push(y=>{y.t[c].pop();y.f[su(top)]++;flip(y,c)});
+   const bases=[x.dn[c]];if(a.length-1>x.dn[c])bases.push(a.length-1);
+   for(const i of bases)for(let d=0;d<7;d++){if(d==c||!tab(x,a[i],d)||(!x.t[d].length&&d!=fe)||(i==x.dn[c]&&x.dn[c]==0&&!x.t[d].length))continue;
+    (i==x.dn[c]&&x.dn[c]>0?B:C).push(y=>{const m=y.t[c].splice(i);y.t[d].push(...m);flip(y,c)})}}
+  if(wid!=null){if(x.f[su(wid)]==rk(wid))A.push(y=>{y.w.pop();y.f[su(wid)]++});
+   for(let d=0;d<7;d++)if(tab(x,wid,d)&&(x.t[d].length||d==fe))W.push(y=>{y.t[d].push(y.w.pop())})}
+  if(x.s.length||(x.w.length&&x.rc<rcMax))Dr.push(y=>{if(y.s.length){for(let n=0;n<D&&y.s.length;n++)y.w.push(y.s.pop())}else{y.rc++;y.s=y.w.reverse();y.w=[]}});
+  for(const m of [...A,...B,...W,...C,...Dr]){const y=cp(x);m(y);if(dfs(y))return true;if(nodes>cap)return false}return false};
+ return dfs({t:[0,1,2,3,4,5,6].map(c=>S0.p['t'+c].slice()),dn:[0,1,2,3,4,5,6],f:[0,0,0,0],s:S0.p.s.slice(),w:[],rc:0})}
 /* ===== GAME: state changes + scoring + undo + save ===== */
-let S,undo=[],sel=null,paused=false,wasStuck=false;
+let S,undo=[],sel=null,paused=false,wasStuck=false,autoRun=false;
 const snap=()=>JSON.stringify({p:S.p,up:S.up,score:S.score,moves:S.moves,rc:S.rc});
 const valid=s=>{try{const a=PILES.flatMap(k=>s.p[k]);return a.length==52&&new Set(a).size==52&&a.every(n=>n>=0&&n<52)&&s.up.length==52}catch(e){return false}};
 const save=()=>S&&Store.set("save",{S,undo});
-function act(fn){if(S.won||paused)return;const before=snap();if(fn()===false)return;
+function act(fn){if(S.won||(paused&&!autoRun))return;const before=snap();if(fn()===false)return;
  undo.push(before);if(undo.length>300)undo.shift();
  if(!S.started){S.started=true;const a=stats();a.played++;Store.set("stats",a)}
  S.moves++;sel=null;render();save();if(R.won(S))return finish();
  const stuck=!R.hint(S);if(stuck&&!wasStuck)toast("No useful moves left. Undo, replay the deal or start a new one.");wasStuck=stuck}
 function drawStock(){if(!R.canDraw(S))return false;const s=S.p.s,w=S.p.w;
  if(s.length){for(let n=0;n<S.draw&&s.length;n++){const c=s.pop();S.up[c]=true;w.push(c)}return}
- S.rc++;if(S.scoring=="std"&&(S.draw==1||S.rc>=3))S.score=Math.max(0,S.score+CFG.std[S.draw==1?"rec1":"rec3"]);
+ S.rc++;if(S.scoring=="std"&&!autoRun&&(S.draw==1||S.rc>=3))S.score=Math.max(0,S.score+CFG.std[S.draw==1?"rec1":"rec3"]);
  while(w.length){const c=w.pop();S.up[c]=false;s.push(c)}}
 function move(k,i,to){if(!R.can(S,k,i,to))return false;const a=S.p[k],c=CFG.std;S.p[to].push(...a.splice(i));let d=0;
  if(k=="w")d=to[0]=="t"?c.wt:c.wf;else if(k[0]=="t"&&to[0]=="f")d=c.tf;else if(k[0]=="f")d=c.ft;
@@ -172,8 +200,27 @@ function move(k,i,to){if(!R.can(S,k,i,to))return false;const a=S.p[k],c=CFG.std;
 const tryTo=(k,i,to)=>R.can(S,k,i,to)&&(act(()=>move(k,i,to)),true);
 function auto(k,i){for(const to of["f0","f1","f2","f3"])if(tryTo(k,i,to))return;
  if(k=="w")for(let c=0;c<7;c++)if(tryTo(k,i,"t"+c))return}
-function newGame(seed){if(S&&S.started&&!S.won){const a=stats();a.streak=0;Store.set("stats",a)}
- S=Deal(seed??(Math.random()*2**32>>>0));undo=[];sel=null;wasStuck=false;hold=false;board.classList.remove("blur");$("#pause").hidden=true;hideHome();closePanel();
+/* ===== SOLVE: when every tableau card is face-up and the stock can be played out, plan() simulates the finish and solveRun() plays it step by step ===== */
+function plan(S){if(S.won||PILES.slice(6).some(k=>S.p[k].some(id=>!S.up[id])))return null;
+ const T={p:{},draw:S.draw,scoring:S.scoring,rc:S.rc},steps=[];for(const k of PILES)T.p[k]=S.p[k].slice();
+ const lim=(T.p.s.length+T.p.w.length)*3+8;let idle=0;
+ for(let g=0;g<500;g++){if(R.won(T))return steps;let moved=false;
+  for(const k of ['w','t0','t1','t2','t3','t4','t5','t6']){const a=T.p[k];if(!a.length)continue;const id=a[a.length-1];
+   for(let f=0;f<4;f++)if(R.canFound(T,id,'f'+f)){a.pop();T.p['f'+f].push(id);steps.push([k,'f'+f]);moved=true;idle=0;break}if(moved)break}
+  if(moved)continue;if(!R.canDraw(T)||++idle>lim)return null;
+  if(T.p.s.length){for(let n=0;n<T.draw&&T.p.s.length;n++)T.p.w.push(T.p.s.pop())}else{T.rc++;T.p.s=T.p.w.reverse();T.p.w=[]}steps.push('d')}
+ return null}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function solveRun(){const steps=plan(S);if(!steps||autoRun||S.won)return;const my=S,gap=noAnim()?12:steps.length>45?75:110;autoRun=true;sel=null;$('#solve').hidden=true;
+ for(const st of steps){while(paused&&S===my)await sleep(120);if(S!==my)break;
+  if(st=='d')act(drawStock);else{const k=st[0],i=S.p[k].length-1;act(()=>move(k,i,st[1]))}await sleep(gap)}
+ autoRun=false}
+async function findSolvable(seed){const t0=performance.now();for(let i=0;i<150&&performance.now()-t0<6000;i++){const sd=(seed+i)>>>0;if(solvable(Deal(sd)))return[sd,true];await new Promise(r=>setTimeout(r))}return[seed,false]}
+let searching=false;
+async function newGame(seed,solv){if(searching)return;if(S&&S.started&&!S.won){const a=stats();a.streak=0;Store.set("stats",a)}
+ seed=seed??(Math.random()*2**32>>>0);
+ if(solv===undefined&&settings.solvable){searching=true;paused=true;toast("Finding a solvable deal…",8000);const r=await findSolvable(seed);searching=false;$("#toast").style.display="none";seed=r[0];solv=r[1];if(!solv)toast("Could not verify a solvable deal in time. Dealt a random one.")}
+ S=Deal(seed);S.solv=!!solv;undo=[];sel=null;wasStuck=false;hold=false;nodes.forEach(e=>e.style.visibility="");board.querySelectorAll(".fx").forEach(e=>e.remove());board.classList.remove("blur");$("#pause").hidden=true;hideHome();closePanel();
  if(noAnim()){render();return save()}
  layout();nodes.forEach(el=>{el.style.transition="none";el.classList.remove("up");el.style.transform=`translate3d(${L.x(0)}px,${L.yT}px,0)`});
  void board.offsetWidth;nodes.forEach(el=>el.style.transition="");
@@ -185,7 +232,7 @@ function finish(){S.won=true;if(S.scoring=="std"&&S.t>30)S.score+=Math.round(CFG
  const lb=Store.get("lb",{}),e={n:settings.name,score:sc,time:S.t,moves:S.moves,seed:S.seed,d:Date.now()};
  const l=(lb[key]||[]).concat(e).sort((x,y)=>y.score-x.score||x.time-y.time);
  S.rank=l.indexOf(e)<10?l.indexOf(e):-1;S.final=sc;lb[key]=l.slice(0,10);Store.set("lb",lb);save();ui();
- cascade();setTimeout(()=>openPanel("win"),noAnim()?200:1800)}
+ const my=S;setTimeout(cascade,noAnim()?0:350);setTimeout(()=>{if(S===my)openPanel("win")},noAnim()?200:5200)}
 
 /* ===== RENDER: nodes are reused; CSS transitions do the animation ===== */
 const board=$("#board"),nodes=[],slots={};let L={};
@@ -209,21 +256,30 @@ function render(){layout();const U=S.up,p=S.p;
  nodes.forEach(e=>e.classList.remove("sel"));if(sel)S.p[sel.k].slice(sel.i).forEach(id=>nodes[id].classList.add("sel"));ui()}
 function ui(){$("#sc").textContent=S.scoring=="vegas"?"$"+(CFG.vegas.per*R.found(S)-CFG.vegas.buy):S.scoring=="none"?"—":S.score;
  $("#mv").textContent=S.moves;$("#tm").textContent=fmt(S.t);
- $("#auto").hidden=S.won||S.p.s.length||S.p.w.length||S.up.includes(false)&&PILES.slice(6).some(k=>S.p[k].some(id=>!S.up[id]))}
-function cascade(){if(noAnim())return;const ids=[];for(let r=12;r>=0;r--)for(let f=0;f<4;f++){const c=S.p["f"+f][r];if(c!=null)ids.push(c)}
- let live=[],n=0;const t0=performance.now(),tick=t=>{
-  if(!S.won){live.forEach(o=>o.e.remove());return}
-  while(n<ids.length&&t-t0>n*130){const id=ids[n++],e=nodes[id].cloneNode(true);e.style.transition="none";e.style.zIndex=500+n;e.classList.add("up");board.appendChild(e);
-   live.push({e,x:nodes[id]._x,y:nodes[id]._y,vx:(2+Math.random()*6)*(Math.random()<.5?-1:1),vy:-Math.random()*8})}
-  live=live.filter(o=>{o.vy+=.5;o.x+=o.vx;o.y+=o.vy;if(o.y>L.H-L.h){o.y=L.H-L.h;o.vy*=-.78}
-   o.e.style.transform=`translate3d(${o.x}px,${o.y}px,0)`;if(o.x<-L.w||o.x>L.W){o.e.remove();return false}return true});
-  if(n<ids.length||live.length)requestAnimationFrame(tick)};requestAnimationFrame(tick)}
+ $("#solve").hidden=S.won||autoRun||hold||!plan(S)}
+/* ===== FINISH ANIMATION: the foundation cards burst outward, fall, bounce on the floor and settle into one big pile (heightfield below). Tune burst, gravity and bounce here ===== */
+function cascade(){if(noAnim()||!S.won)return;const my=S,ids=[];
+ for(let r=12;r>=0;r--)for(let f=0;f<4;f++){const c=S.p["f"+f][r];if(c!=null)ids.push(c)}
+ const k0=L.H/700,g=.55*k0,bw=Math.max(8,L.w/3),hs=new Array(Math.ceil(L.W/bw)+8).fill(0),live=[];let n=0,landed=0,last=performance.now();const t0=last;
+ const floor=x=>{const b=Math.floor((x+L.w/2)/bw);let m=0;for(let j=-2;j<=2;j++)m=Math.max(m,hs[b+j]||0);return L.H-L.h-m};
+ const tick=t=>{if(S!==my)return;const k=Math.min((t-last)/16.67,3);last=t;
+  while(n<ids.length&&t-t0>n*24){const id=ids[n++],e=nodes[id].cloneNode(true);e.className="card up fx";e.style.cssText="transition:none;z-index:"+(500+n);board.appendChild(e);nodes[id].style.visibility="hidden";
+   live.push({e,x:nodes[id]._x,y:nodes[id]._y,vx:(Math.random()-.5)*L.W*.014,vy:-(3+Math.random()*9)*k0,r:0,vr:(Math.random()-.5)*14,rest:false,b:0})}
+  let busy=n<ids.length;
+  for(const o of live){if(o.rest)continue;busy=true;o.vy+=g*k;o.vx+=(L.W/2-L.w/2-o.x)*.0006*k;o.x+=o.vx*k;o.y+=o.vy*k;o.r+=o.vr*k;
+   if(o.x<0){o.x=0;o.vx*=-.6}if(o.x>L.W-L.w){o.x=L.W-L.w;o.vx*=-.6}
+   const fl=floor(o.x);
+   if(o.y>=fl){o.y=fl;if(!o.b){o.b=1;o.e.style.zIndex=700+landed++}
+    if(Math.abs(o.vy)<2.2*k0){o.rest=true;o.vr=0;o.vx=0;const b=Math.floor((o.x+L.w/2)/bw);for(let j=-2;j<=2;j++)hs[b+j]=(hs[b+j]||0)+L.h*.05*(1-Math.abs(j)*.25)}
+    else{o.vy*=-.55;o.vx*=.8;o.vr*=.6}}
+   o.e.style.transform=`translate3d(${o.x}px,${o.y}px,0) rotate(${o.r}deg)`}
+  if(busy)requestAnimationFrame(tick)};requestAnimationFrame(tick)}
 
 /* ===== INPUT: drag, tap-to-select, double-tap to auto-play ===== */
 let drag=null,lastTap={id:-1,t:0};
 const loc=id=>{for(const k of PILES){const i=S.p[k].indexOf(id);if(i>=0)return[k,i]}};
 const pileAt=(x,y)=>{const c=Math.floor((x-L.m+L.gap/2)/(L.w+L.gap));if(c<0||c>6)return null;return y<L.yB-L.gap?(c>2?"f"+(c-3):null):"t"+c};
-board.addEventListener("pointerdown",e=>{if(S.won||paused)return;const c=e.target.closest(".card"),sl=e.target.closest(".slot");
+board.addEventListener("pointerdown",e=>{if(S.won||paused||autoRun)return;const c=e.target.closest(".card"),sl=e.target.closest(".slot");
  if(c){const id=+c.dataset.id,[k,i]=loc(id);if(k=="s")return act(drawStock);drag={id,k,i,x:e.clientX,y:e.clientY,on:false,ok:R.grab(S,k,i)}}
  else if(sl){const k=sl.dataset.k;if(k=="s")act(drawStock);else if(sel&&sel.k!=k)tryTo(sel.k,sel.i,k)}});
 addEventListener("pointermove",e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
@@ -234,7 +290,7 @@ addEventListener("pointerup",e=>{if(!drag)return;const d=drag;drag=null;
  if(sel&&sel.k!=d.k&&tryTo(sel.k,sel.i,d.k))return;
  if(d.ok){const now=performance.now();if(lastTap.id==d.id&&now-lastTap.t<350){sel=null;auto(d.k,d.i)}else sel={k:d.k,i:d.i};lastTap={id:d.id,t:now}}else sel=null;render()});
 addEventListener("pointercancel",()=>{if(drag&&drag.on){drag.els.forEach(el=>el.classList.remove("drag"));render()}drag=null});
-addEventListener("keydown",e=>{if(e.key=="Escape")paused?closePanel():(sel=null,render());else if(!e.target.matches("input")){const k=e.key.toLowerCase();if(k=="p")return Actions.pause();if(paused)return;
+addEventListener("keydown",e=>{if(e.key=="Escape")paused?closePanel():(sel=null,render());else if(!e.target.matches("input")){const k=e.key.toLowerCase();if(k=="p")return Actions.pause();if(paused||autoRun)return;
  if(k=="u")Actions.undo();else if(k=="h")Actions.hint();else if(k==" "){e.preventDefault();act(drawStock)}else if(k=="n")Actions.new()}});
 
 /* ===== PANELS + ACTIONS: add a Panels entry and an Actions entry to extend the UI ===== */
@@ -243,14 +299,15 @@ const Panels={
  menu(){const on=(k,v)=>settings[k]==v?"on":"",b=(k,v,t)=>`<button class="${on(k,v)}" data-do="set" data-k="${k}" data-v="${v}" data-tip="${TIPS[k+v]}">${t}</button>`;
   return`<h2>Patience</h2><div class="row"><button data-do="new" data-tip="Abandon this game and start a new random deal">New deal</button><button data-do="daily" data-tip="Today’s shared deal, identical for the whole day">Daily deal</button><button data-do="replay" data-tip="Restart this exact deal from the beginning, with the same card order">Replay this deal</button></div>
   <small>Applies to the next deal</small><div class="row">${b("draw",1,"Draw 1")}${b("draw",3,"Draw 3")}${b("scoring","std","Standard")}${b("scoring","vegas","Vegas")}${b("scoring","none","Unscored")}</div>
+  <div class="row"><button class="${settings.solvable?"on":""}" data-do="solv" data-tip="Every new deal is checked by a solver and only winnable deals are dealt. Dealing may take a moment">Solvable deals only: ${settings.solvable?"on":"off"}</button></div>
   <label>Name<input id="nm" maxlength="16" value="${esc(settings.name)}"></label>
   <div class="row"><button data-do="leaders" data-tip="Your best results in each mode">Leaderboard</button><button data-do="stats" data-tip="Your overall statistics">Stats</button><button data-do="home" data-tip="Back to the title screen">Home</button><button data-do="anim" data-tip="Turn card animations on or off. Off is faster to play">Animations: ${settings.anim?"on":"off"}</button></div>
-  <small>Deal #${S.seed}. Shortcuts: U undo, H hint, P pause, Space draw, N new.</small>${Store.warn?'<p class="warn">Progress can’t be saved in this browser.</p>':""}`},
+  <small>Deal #${S.seed}${S.solv?" (verified solvable)":""}. Shortcuts: U undo, H hint, P pause, Space draw, N new.</small>${Store.warn?'<p class="warn">Progress can’t be saved in this browser.</p>':""}`},
  leaders(m){m=m||S.draw+"-"+S.scoring;const rows=Store.get("lb",{})[m]||[];
   return`<h2>Your records</h2><div class="row">${MODES.map(x=>`<button class="${x==m?"on":""}" data-do="leaders" data-m="${x}">${modeLabel(x)}</button>`).join("")}</div>`+
   (rows.length?`<table><tr><th>#<th>Name<th>Score<th>Time<th>Moves<th>Date</tr>${rows.map((r,i)=>`<tr><td>${i+1}<td>${esc(r.n)}<td>${fmtScore(m,r.score)}<td>${fmt(r.time)}<td>${r.moves}<td>${new Date(r.d).toLocaleDateString()}`).join("")}</table>`:"<p>No wins yet in this mode. Win a game to set your first record.</p>")},
  stats(){const a=stats();return`<h2>Statistics</h2><table>${[["Games played",a.played],["Wins",a.wins],["Win rate",a.played?Math.round(a.wins/a.played*100)+"%":"—"],["Current streak",a.streak],["Best streak",a.maxStreak],["Fastest win",a.bestT?fmt(a.bestT):"—"]].map(([x,y])=>`<tr><td>${x}<td><b>${y}</b>`).join("")}</table>`},
- win(){const key=S.draw+"-"+S.scoring;return`<h2>You win</h2><p>${S.scoring=="none"?"":"Score "+fmtScore(key,S.final)+". "}${fmt(S.t)} in ${S.moves} moves.</p>
+ win(){const key=S.draw+"-"+S.scoring;return`<h2>You win!</h2><p>${S.scoring=="none"?"":"Score "+fmtScore(key,S.final)+". "}${fmt(S.t)} in ${S.moves} moves.</p>
   <p>${S.rank<0?"Not in your top 10 for this mode.":S.rank==0?"A new personal best for "+modeLabel(key)+".":"Rank "+(S.rank+1)+" on your "+modeLabel(key)+" board."}</p>
   <div class="row"><button data-do="new">New deal</button><button data-do="leaders" data-m="${key}">Leaderboard</button></div>`}};
 function openPanel(n,arg){paused=true;$("#panel").innerHTML=Panels[n](arg)+(n=="win"?"":'<div class="row"><button data-do="close">Close</button></div>');$("#modal").className="show"+(n=="win"?" clear":"")}
@@ -258,18 +315,18 @@ let hold=false;
 const syncPaused=()=>{paused=hold||!$("#home").hidden||$("#modal").classList.contains("show")};
 function setHold(on){if(on===hold||(on&&(!S||S.won||paused)))return;
  if(on&&drag){if(drag.on){drag.els.forEach(el=>el.classList.remove("drag"));render()}drag=null}
- hold=on;board.classList.toggle("blur",on);$("#pause").hidden=!on;syncPaused();if(on){save();$("#resumeBtn").focus()}}
+ hold=on;board.classList.toggle("blur",on);$("#pause").hidden=!on;syncPaused();ui();if(on){save();$("#resumeBtn").focus()}}
 function closePanel(){$("#modal").className="";syncPaused()}
 function showHome(){const c=$("#homeCont");c.hidden=!(S&&S.started&&!S.won);if(!c.hidden)c.textContent="Continue ("+fmt(S.t)+", "+S.moves+" moves)";$("#home").hidden=false;document.body.classList.add("homeOn");paused=true}
 function hideHome(){$("#home").hidden=true;document.body.classList.remove("homeOn");syncPaused()}
-const toast=t=>{const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display="none",2200)};
+const toast=(t,ms=2200)=>{const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display="none",ms)};
 const Actions={
- undo(){if(!undo.length||S.won||paused)return;Object.assign(S,JSON.parse(undo.pop()));sel=null;wasStuck=false;render();save()},
+ undo(){if(!undo.length||S.won||paused||autoRun)return;Object.assign(S,JSON.parse(undo.pop()));sel=null;wasStuck=false;render();save()},
  hint(){if(S.won||paused)return;const m=R.hint(S);if(!m)return toast("No moves left. Undo or start a new deal.");
   const els=m.draw?[S.p.s.length?nodes[S.p.s.at(-1)]:slots.s]:[nodes[S.p[m[0]][m[1]]],S.p[m[2]].length?nodes[S.p[m[2]].at(-1)]:slots[m[2]]];
   els.forEach(e=>e.classList.add("hint"));setTimeout(()=>els.forEach(e=>e.classList.remove("hint")),1900)},
- auto(){if(S.won)return;const step=()=>{const m=R.moves(S).find(x=>x[2][0]=="f");if(!m||S.won)return;act(()=>move(...m));setTimeout(step,noAnim()?10:110)};step()},
- menu:()=>openPanel("menu"),close:closePanel,resume:hideHome,pause:()=>setHold(!hold),unpause:()=>setHold(false),home(){closePanel();showHome()},new:()=>newGame(),replay:()=>newGame(S.seed),
+ solve:solveRun,
+ menu:()=>openPanel("menu"),close:closePanel,resume:hideHome,pause:()=>setHold(!hold),unpause:()=>setHold(false),solv(){settings.solvable=!settings.solvable;Store.set("settings",settings);openPanel("menu")},home(){closePanel();showHome()},new:()=>newGame(),replay:()=>newGame(S.seed,!!S.solv),
  daily(){const d=new Date();newGame(d.getFullYear()*1e4+(d.getMonth()+1)*100+d.getDate())},
  set(d){settings[d.k]=d.k=="draw"?+d.v:d.v;Store.set("settings",settings);openPanel("menu")},
  anim(){settings.anim=!settings.anim;Store.set("settings",settings);document.body.classList.toggle("fast",noAnim());openPanel("menu")},

@@ -1,6 +1,8 @@
-# Patience
+# Patience - Solitaire
 
 Patience is a classic Klondike solitaire game for the browser, presented as a single self-contained HTML page. Play a quick hand, work toward a high score, or return to an unfinished game later.
+
+Play here: https://brockoily.github.io/Solitaire/
 
 ## The game
 
@@ -11,7 +13,6 @@ Choose **Draw 1** or **Draw 3**, then play with **Standard**, **Vegas**, or **Un
 ## Features
 
 - Drag cards or face-up stacks, or tap a card and then its destination.
-- Double-tap a card to try an automatic move.
 - Get a hint, undo moves, or pause a game.
 - Use automatic finish when every tableau card has been revealed.
 - Track score, elapsed time, and moves as you play.
